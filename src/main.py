@@ -248,13 +248,14 @@ def validar_entrada(folder_arg: Optional[str]) -> Tuple[Path, Dict[str, Path]]:
         raise ErroProcessamento(f"O caminho informado não é uma pasta: {pasta}")
 
     caminhos = {n: pasta / n for n in (ARQ_SERVIDORES, ARQ_FALTAS, ARQ_LICENCAS)}
-    ausentes = [n for n, p in caminhos.items() if not p.is_file()]
-    if ausentes:
+    if not caminhos[ARQ_SERVIDORES].is_file():
         raise ErroProcessamento(
-            f"Arquivo(s) obrigatório(s) não encontrado(s) em '{pasta}': {', '.join(ausentes)}"
+            f"Arquivo obrigatório não encontrado em '{pasta}': {ARQ_SERVIDORES}"
         )
-    for caminho in caminhos.values():  # testa se abre
-        abrir_planilha(caminho, read_only=True).close()
+    # A planilha de servidores é obrigatória; faltas e licenças são opcionais.
+    for caminho in caminhos.values():
+        if caminho.is_file():  # testa se abre quando existe
+            abrir_planilha(caminho, read_only=True).close()
     return pasta, caminhos
 
 
@@ -761,7 +762,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         pass
     parser = argparse.ArgumentParser(
         prog="main.py", description="Gera Relatorio.xlsx com faltas e afastamentos por período aquisitivo.")
-    parser.add_argument("folder", nargs="?", help="Pasta com Servidores.xlsx, Faltas.xlsx e Licencas.xlsx "
+    parser.add_argument("folder", nargs="?", help="Pasta com Servidores.xlsx (Faltas.xlsx e Licencas.xlsx são opcionais) "
                                                   "(o Relatorio.xlsx será gravado nela).")
     args = parser.parse_args(argv)
 
@@ -769,8 +770,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         pasta, caminhos = validar_entrada(args.folder)
         diario = Diario()
         servidores, indice = ler_servidores(caminhos[ARQ_SERVIDORES], diario)
-        faltas = organizar_por_matricula(ler_faltas(caminhos[ARQ_FALTAS], diario), ARQ_FALTAS, indice, diario)
-        licencas = organizar_por_matricula(ler_licencas(caminhos[ARQ_LICENCAS], diario), ARQ_LICENCAS, indice, diario)
+        faltas = (
+            organizar_por_matricula(ler_faltas(caminhos[ARQ_FALTAS], diario), ARQ_FALTAS, indice, diario)
+            if caminhos[ARQ_FALTAS].is_file() else {}
+        )
+        licencas = (
+            organizar_por_matricula(ler_licencas(caminhos[ARQ_LICENCAS], diario), ARQ_LICENCAS, indice, diario)
+            if caminhos[ARQ_LICENCAS].is_file() else {}
+        )
         linhas = apurar(servidores, faltas, licencas, diario)
         destino = gerar_relatorio(pasta, linhas, diario)
         imprimir_resumo(destino, len(linhas), diario)
