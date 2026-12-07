@@ -33,7 +33,7 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from openpyxl import load_workbook
 from openpyxl.formatting.rule import CellIsRule
-from openpyxl.styles import Alignment, PatternFill
+from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 # --------------------------------------------------------------------------
@@ -676,6 +676,21 @@ def gerar_relatorio(pasta: Path, linhas: List[Tuple[Any, ...]], diario: Diario) 
                 alinhamento.horizontal = "center"
                 alinhamento.vertical = "center"
                 cell.alignment = alinhamento
+
+    vermelho_claro = PatternFill(start_color="F4CCCC", end_color="F4CCCC", fill_type="solid")
+    vermelho_medio = PatternFill(start_color="E06666", end_color="E06666", fill_type="solid")
+    vermelho_escuro = PatternFill(start_color="CC0000", end_color="CC0000", fill_type="solid")
+    faixa_faltas = f"D2:D{max(ws.max_row, 2)}"
+    ws.conditional_formatting.add(
+        faixa_faltas,
+        CellIsRule(operator="greaterThan", formula=["23"], fill=vermelho_escuro,
+                   font=Font(color="FFFFFF"), stopIfTrue=True))
+    ws.conditional_formatting.add(
+        faixa_faltas,
+        CellIsRule(operator="greaterThan", formula=["14"], fill=vermelho_medio, stopIfTrue=True))
+    ws.conditional_formatting.add(
+        faixa_faltas,
+        CellIsRule(operator="greaterThan", formula=["5"], fill=vermelho_claro, stopIfTrue=True))
 
     verde = PatternFill(start_color="A9D08E", end_color="A9D08E", fill_type="solid")
     ws.conditional_formatting.add(
