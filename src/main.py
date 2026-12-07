@@ -58,6 +58,9 @@ _TIPOS_LICENCA_BRUTO: Dict[str, str] = {
     "Auxilio doença, por período superior a 15 dias - INSTITUTO": CAT_AUXILIO_DOENCA,
     "Auxilio doença, por período igual ou inferior a 15 dias.": CAT_AUXILIO_DOENCA,
     "Licença para acompanhamento de conjuge": CAT_ACOMPANHAMENTO,
+    "Licença por Motivo de Doença em Pessoa da Família.": CAT_ACOMPANHAMENTO,
+    "Licença por Motivo de Doença em Pessoa da Família 50%": CAT_ACOMPANHAMENTO,
+    "Licença por Motivo de Doença em Pessoa da Família Sem Vencimentos": CAT_SEM_REMUNERACAO,
     "Licença sem vencimentos.": CAT_SEM_REMUNERACAO,
     "Cargo Desativado": CAT_SEM_REMUNERACAO,
 }
