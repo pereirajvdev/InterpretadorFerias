@@ -664,8 +664,8 @@ def gerar_relatorio(pasta: Path, linhas: List[Tuple[Any, ...]], diario: Diario) 
         # Repete nas linhas de dados a altura padrão definida pelo próprio modelo.
         ws.row_dimensions[num_linha].height = ws.sheet_format.defaultRowHeight
         valores = list(linha)
-        # Dias afastados iguais a zero ficam em branco no relatório.
-        for coluna in (4, 5, 6):
+        # Zeros em faltas e dias afastados ficam em branco no relatório.
+        for coluna in (3, 4, 5, 6):
             if valores[coluna] == 0:
                 valores[coluna] = None
         for coluna, valor in enumerate(valores, start=1):
