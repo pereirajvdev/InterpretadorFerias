@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import calendar
+from copy import copy
 import math
 import re
 import sys
@@ -32,7 +33,7 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from openpyxl import load_workbook
 from openpyxl.formatting.rule import CellIsRule
-from openpyxl.styles import PatternFill
+from openpyxl.styles import Alignment, PatternFill
 from openpyxl.utils import get_column_letter
 
 # --------------------------------------------------------------------------
@@ -660,13 +661,21 @@ def gerar_relatorio(pasta: Path, linhas: List[Tuple[Any, ...]], diario: Diario) 
         for cell in row:
             cell.value = None
     for num_linha, linha in enumerate(linhas, start=2):
+        # Repete nas linhas de dados a altura padrão definida pelo próprio modelo.
+        ws.row_dimensions[num_linha].height = ws.sheet_format.defaultRowHeight
         valores = list(linha)
         # Dias afastados iguais a zero ficam em branco no relatório.
         for coluna in (4, 5, 6):
             if valores[coluna] == 0:
                 valores[coluna] = None
         for coluna, valor in enumerate(valores, start=1):
-            ws.cell(num_linha, coluna).value = valor
+            cell = ws.cell(num_linha, coluna)
+            cell.value = valor
+            if coluna in (1, 3, 4, 5, 6, 7):
+                alinhamento = copy(cell.alignment)
+                alinhamento.horizontal = "center"
+                alinhamento.vertical = "center"
+                cell.alignment = alinhamento
 
     verde = PatternFill(start_color="A9D08E", end_color="A9D08E", fill_type="solid")
     ws.conditional_formatting.add(
