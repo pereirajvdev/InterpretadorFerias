@@ -27,7 +27,7 @@ import re
 import sys
 import unicodedata
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
@@ -571,7 +571,8 @@ def _uniao_em_dias(intervalos: List[Tuple[date, date]]) -> int:
 
 
 def calcular_afastamentos(servidor: Servidor, registros: List[RegistroLicenca], diario: Diario,
-                          nao_classificados: Dict[str, List[int]]) -> Dict[str, int]:
+                          nao_classificados: Dict[str, List[int]],
+                          categorias_ignoradas: Optional[Set[str]] = None) -> Dict[str, int]:
     """Dias de afastamento por categoria dentro do período aquisitivo."""
     intervalos: Dict[str, List[Tuple[date, date]]] = {
         CAT_ACOMPANHAMENTO: [], CAT_SEM_REMUNERACAO: [], CAT_AUXILIO_DOENCA: []}
@@ -587,6 +588,8 @@ def calcular_afastamentos(servidor: Servidor, registros: List[RegistroLicenca], 
             acumulado[0] += 1
             acumulado[1] += dias
             continue
+        if categorias_ignoradas and categoria in categorias_ignoradas:
+            continue
         intervalos[categoria].append((max(reg.inicio, servidor.inicio), min(reg.fim, servidor.fim)))
         soma_bruta[categoria] += dias
 
@@ -598,6 +601,26 @@ def calcular_afastamentos(servidor: Servidor, registros: List[RegistroLicenca], 
                          f"{soma_bruta[categoria]} dia(s); contados {resultado[categoria]} (sem duplicar dias).",
                          None, servidor.matricula, servidor.nome)
     return resultado
+
+
+def calcular_dias_acompanhamento(servidor: Servidor, registros: List[RegistroLicenca],
+                                 diario: Diario) -> int:
+    """Conta acompanhamento no período original, antes de estendê-lo."""
+    intervalos: List[Tuple[date, date]] = []
+    soma_bruta = 0
+    for reg in registros:
+        if TIPOS_LICENCA.get(normalizar_tipo(reg.tipo)) != CAT_ACOMPANHAMENTO:
+            continue
+        dias = calcular_dias_no_periodo(reg.inicio, reg.fim, servidor.inicio, servidor.fim)
+        if dias:
+            intervalos.append((max(reg.inicio, servidor.inicio), min(reg.fim, servidor.fim)))
+            soma_bruta += dias
+    dias_acompanhamento = _uniao_em_dias(intervalos)
+    if soma_bruta != dias_acompanhamento:
+        diario.aviso(ARQ_LICENCAS, f"Registros sobrepostos na categoria '{CAT_ACOMPANHAMENTO}': soma bruta "
+                     f"{soma_bruta} dia(s); contados {dias_acompanhamento} (sem duplicar dias).",
+                     None, servidor.matricula, servidor.nome)
+    return dias_acompanhamento
 
 
 def avaliar_mes(ano: int, mes: int, p_ini: date, p_fim: date) -> Tuple[bool, int, int]:
@@ -639,10 +662,15 @@ def apurar(servidores: List[Servidor], faltas: Dict[int, List[Any]], licencas: D
     nao_classificados: Dict[str, List[int]] = {}
     linhas = []
     for s in servidores:
-        afast = calcular_afastamentos(s, licencas.get(s.matricula, []), diario, nao_classificados)
+        registros = licencas.get(s.matricula, [])
+        dias_acompanhamento = calcular_dias_acompanhamento(s, registros, diario)
+        if dias_acompanhamento:
+            s.fim += timedelta(days=dias_acompanhamento)
+        afast = calcular_afastamentos(s, registros, diario, nao_classificados,
+                                      categorias_ignoradas={CAT_ACOMPANHAMENTO})
         linhas.append((s.matricula, s.nome, s.periodo_texto,
                        contar_faltas(s, faltas.get(s.matricula, []), diario),
-                       afast[CAT_ACOMPANHAMENTO], afast[CAT_SEM_REMUNERACAO], afast[CAT_AUXILIO_DOENCA]))
+                       dias_acompanhamento, afast[CAT_SEM_REMUNERACAO], afast[CAT_AUXILIO_DOENCA]))
     for tipo, (qtd, dias) in sorted(nao_classificados.items()):
         diario.info(ARQ_LICENCAS, f"Tipo sem categoria no relatório: '{tipo}' — {qtd} registro(s), "
                     f"{dias} dia(s) dentro de períodos aquisitivos (NÃO somados). Confirme se deve ser classificado.")
