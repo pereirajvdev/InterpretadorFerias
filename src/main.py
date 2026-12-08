@@ -44,10 +44,11 @@ ARQ_FALTAS = "Faltas.xlsx"
 ARQ_LICENCAS = "Licencas.xlsx"
 ARQ_RELATORIO = "Relatorio.xlsx"
 
-LIMITE_AUXILIO_DOENCA = 181  # dias (>= -> destaque verde na coluna G)
+LIMITE_AUXILIO_DOENCA = 181  # dias (>= -> destaque verde na coluna H)
 
 CAT_ACOMPANHAMENTO = "acompanhamento"
-CAT_SEM_REMUNERACAO = "sem_remuneracao_cargo_desativado"
+CAT_LSR = "lsr"
+CAT_CARGO_DESATIVADO = "cargo_desativado"
 CAT_AUXILIO_DOENCA = "auxilio_doenca"
 
 # Classificação dos tipos de licença EXATAMENTE como aparecem em Licencas.xlsx
@@ -60,9 +61,9 @@ _TIPOS_LICENCA_BRUTO: Dict[str, str] = {
     "Licença para acompanhamento de conjuge": CAT_ACOMPANHAMENTO,
     "Licença por Motivo de Doença em Pessoa da Família.": CAT_ACOMPANHAMENTO,
     "Licença por Motivo de Doença em Pessoa da Família 50%": CAT_ACOMPANHAMENTO,
-    "Licença por Motivo de Doença em Pessoa da Família Sem Vencimentos": CAT_SEM_REMUNERACAO,
-    "Licença sem vencimentos.": CAT_SEM_REMUNERACAO,
-    "Cargo Desativado": CAT_SEM_REMUNERACAO,
+    "Licença por Motivo de Doença em Pessoa da Família Sem Vencimentos": CAT_LSR,
+    "Licença sem vencimentos.": CAT_LSR,
+    "Cargo Desativado": CAT_CARGO_DESATIVADO,
 }
 
 # Correções manuais de nome -> matrícula (Faltas.xlsx / Licencas.xlsx não têm
@@ -580,7 +581,7 @@ def calcular_afastamentos(servidor: Servidor, registros: List[RegistroLicenca], 
                           categorias_ignoradas: Optional[Set[str]] = None) -> Dict[str, int]:
     """Dias de afastamento por categoria dentro do período aquisitivo."""
     intervalos: Dict[str, List[Tuple[date, date]]] = {
-        CAT_ACOMPANHAMENTO: [], CAT_SEM_REMUNERACAO: [], CAT_AUXILIO_DOENCA: []}
+        CAT_ACOMPANHAMENTO: [], CAT_LSR: [], CAT_CARGO_DESATIVADO: [], CAT_AUXILIO_DOENCA: []}
     soma_bruta = {c: 0 for c in intervalos}
 
     for reg in registros:
@@ -628,6 +629,26 @@ def calcular_dias_acompanhamento(servidor: Servidor, registros: List[RegistroLic
     return dias_acompanhamento
 
 
+def calcular_dias_categoria(servidor: Servidor, registros: List[RegistroLicenca], categoria: str,
+                            diario: Diario) -> int:
+    """Conta os dias únicos de uma categoria dentro do período aquisitivo atual."""
+    intervalos: List[Tuple[date, date]] = []
+    soma_bruta = 0
+    for reg in registros:
+        if TIPOS_LICENCA.get(normalizar_tipo(reg.tipo)) != categoria:
+            continue
+        dias = calcular_dias_no_periodo(reg.inicio, reg.fim, servidor.inicio, servidor.fim)
+        if dias:
+            intervalos.append((max(reg.inicio, servidor.inicio), min(reg.fim, servidor.fim)))
+            soma_bruta += dias
+    total = _uniao_em_dias(intervalos)
+    if soma_bruta != total:
+        diario.aviso(ARQ_LICENCAS, f"Registros sobrepostos na categoria '{categoria}': soma bruta "
+                     f"{soma_bruta} dia(s); contados {total} (sem duplicar dias).",
+                     None, servidor.matricula, servidor.nome)
+    return total
+
+
 def avaliar_mes(ano: int, mes: int, p_ini: date, p_fim: date) -> Tuple[bool, int, int]:
     """
     Faltas só existem agregadas por mês. Regra: o mês pertence ao período que contém a
@@ -663,19 +684,26 @@ def contar_faltas(servidor: Servidor, blocos: List[Dict[Tuple[int, int], int]], 
 
 def apurar(servidores: List[Servidor], faltas: Dict[int, List[Any]], licencas: Dict[int, List[Any]],
            diario: Diario) -> List[Tuple[Any, ...]]:
-    """Uma linha por servidor/período: (mat, nome, período, faltas, acomp, sem rem/cargo desat., auxílio)."""
+    """Uma linha por servidor/período, com LSR e cargo desativado separados."""
     nao_classificados: Dict[str, List[int]] = {}
     linhas = []
+    hoje = date.today()
+    ultimo_dia_mes = date(hoje.year, hoje.month, calendar.monthrange(hoje.year, hoje.month)[1])
     for s in servidores:
         registros = licencas.get(s.matricula, [])
+        dias_lsr = calcular_dias_categoria(s, registros, CAT_LSR, diario)
+        if dias_lsr:
+            s.fim += timedelta(days=dias_lsr)
         dias_acompanhamento = calcular_dias_acompanhamento(s, registros, diario)
         if dias_acompanhamento:
             s.fim += timedelta(days=dias_acompanhamento)
         afast = calcular_afastamentos(s, registros, diario, nao_classificados,
-                                      categorias_ignoradas={CAT_ACOMPANHAMENTO})
+                                      categorias_ignoradas={CAT_ACOMPANHAMENTO, CAT_LSR})
+        observacoes = "Incompleto" if s.fim > ultimo_dia_mes else None
         linhas.append((s.matricula, s.nome, s.periodo_texto,
                        contar_faltas(s, faltas.get(s.matricula, []), diario),
-                       dias_acompanhamento, afast[CAT_SEM_REMUNERACAO], afast[CAT_AUXILIO_DOENCA]))
+                       dias_acompanhamento, dias_lsr, afast[CAT_CARGO_DESATIVADO],
+                       afast[CAT_AUXILIO_DOENCA], observacoes))
     for tipo, (qtd, dias) in sorted(nao_classificados.items()):
         diario.info(ARQ_LICENCAS, f"Tipo sem categoria no relatório: '{tipo}' — {qtd} registro(s), "
                     f"{dias} dia(s) dentro de períodos aquisitivos (NÃO somados). Confirme se deve ser classificado.")
@@ -701,13 +729,13 @@ def gerar_relatorio(pasta: Path, linhas: List[Tuple[Any, ...]], diario: Diario) 
         ws.row_dimensions[num_linha].height = ws.sheet_format.defaultRowHeight
         valores = list(linha)
         # Zeros em faltas e dias afastados ficam em branco no relatório.
-        for coluna in (3, 4, 5, 6):
+        for coluna in (3, 4, 5, 6, 7):
             if valores[coluna] == 0:
                 valores[coluna] = None
         for coluna, valor in enumerate(valores, start=1):
             cell = ws.cell(num_linha, coluna)
             cell.value = valor
-            if coluna in (1, 3, 4, 5, 6, 7):
+            if coluna in (1, 3, 4, 5, 6, 7, 8, 9):
                 alinhamento = copy(cell.alignment)
                 alinhamento.horizontal = "center"
                 alinhamento.vertical = "center"
@@ -730,7 +758,7 @@ def gerar_relatorio(pasta: Path, linhas: List[Tuple[Any, ...]], diario: Diario) 
 
     verde = PatternFill(start_color="A9D08E", end_color="A9D08E", fill_type="solid")
     ws.conditional_formatting.add(
-        f"G2:G{max(ws.max_row, 2)}",
+        f"H2:H{max(ws.max_row, 2)}",
         CellIsRule(operator="greaterThanOrEqual", formula=[str(LIMITE_AUXILIO_DOENCA)], fill=verde))
 
     destino = pasta / ARQ_RELATORIO
