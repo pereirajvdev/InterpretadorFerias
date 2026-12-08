@@ -85,6 +85,7 @@ RE_FORMULA_DIAS = re.compile(
     r"(?:\+\s*(\d+(?:\.\d+)?))?\s*\)\s*$",
     re.IGNORECASE,
 )
+RE_REFERENCIA_CELULA = re.compile(r"^=\s*\$?([A-Z]+)\$?(\d+)\s*$", re.IGNORECASE)
 
 
 class ErroProcessamento(Exception):
@@ -122,6 +123,7 @@ class Grupo:
     nome: str
     linha: int
     itens: List[Any] = field(default_factory=list)
+    matricula: Optional[int] = None
 
 
 @dataclass
@@ -370,6 +372,10 @@ def _dias_da_celula_resultado(ws_f, ws_v, linha: int, coluna: int, arquivo: str,
             if horas is None or horas == "":
                 return 0 if se_vazio == '""' else int(float(se_vazio))
             carga = ws_f[f"{col_c}{lin_c}"].value
+            if isinstance(carga, str):
+                referencia = RE_REFERENCIA_CELULA.match(carga)
+                if referencia:
+                    carga = ws_f[f"{referencia.group(1)}{referencia.group(2)}"].value
             if not isinstance(horas, (int, float)) or not isinstance(carga, (int, float)) or carga <= 0:
                 diario.aviso(arquivo, f"Célula {ref}: horas/carga horária inválidas ({horas!r}/{carga!r}); mês ignorado.",
                              linha, None, nome)
@@ -403,21 +409,30 @@ def ler_faltas(caminho: Path, diario: Diario) -> Dict[str, Grupo]:
     bloco: Optional[Dict[str, Any]] = None
 
     for linha in range(1, ws_f.max_row + 1):
-        if _contem(ws_f.cell(linha, 2).value, "CARGA HORARIA"):
+        if (_contem(ws_f.cell(linha, 2).value, "CARGA HORARIA")
+                and _texto(ws_f.cell(linha, 1).value)):
             nome = _texto(ws_f.cell(linha, 1).value)
+            matricula_bloco = normalizar_matricula(nome)
+            # Em alguns arquivos, a coluna A do cabeçalho contém a matrícula
+            # e o nome do servidor aparece na primeira linha de dados logo abaixo.
+            if matricula_bloco is not None and linha < ws_f.max_row:
+                nome_abaixo = _texto(ws_f.cell(linha + 1, 1).value)
+                if nome_abaixo and normalizar_matricula(nome_abaixo) is None:
+                    nome = nome_abaixo
             if not nome:
                 diario.erro(arquivo, "Bloco sem nome do servidor (coluna A vazia).", linha)
                 bloco = None
                 continue
             c_horas, c_result = _mapear_colunas_cabecalho(ws_f, linha, arquivo)
-            chave = normalizar_texto(nome)
+            chave = f"MAT:{matricula_bloco}" if matricula_bloco is not None else normalizar_texto(nome)
             meses: Dict[Tuple[int, int], int] = {}
             if chave in grupos:
                 diario.aviso(arquivo, "Mais de um bloco para o mesmo nome; todos serão somados.", linha, None, nome)
                 grupos[chave].itens.append(meses)
             else:
-                grupos[chave] = Grupo(nome, linha, [meses])
-            bloco = {"nome": nome, "meses": meses, "c_horas": c_horas, "c_result": c_result, "c_ano": 3}
+                grupos[chave] = Grupo(nome, linha, [meses], matricula_bloco)
+            bloco = {"nome": nome, "meses": meses, "c_horas": c_horas, "c_result": c_result,
+                     "c_ano": 3, "matricula": matricula_bloco}
             continue
 
         conteudo = any(ws_f.cell(linha, c).value not in (None, "") for c in range(1, 4))
@@ -541,7 +556,9 @@ def organizar_por_matricula(grupos: Dict[str, Grupo], arquivo: str,
     por_matricula: Dict[int, List[Any]] = {}
     nomes_usados: Dict[int, str] = {}
     for chave, grupo in grupos.items():
-        mat = resolver_matricula(chave, grupo, arquivo, indice, diario)
+        mat = grupo.matricula
+        if mat is None:
+            mat = resolver_matricula(chave, grupo, arquivo, indice, diario)
         if mat is None:
             continue
         if mat in nomes_usados:
