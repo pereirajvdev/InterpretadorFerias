@@ -455,8 +455,12 @@ def ler_licencas(caminho: Path, diario: Diario) -> Dict[str, Grupo]:
     """Retorna {nome_normalizado: Grupo(itens=[RegistroLicenca])}. A coluna TEMPO é ignorada (recalculada)."""
     arquivo = caminho.name
     wb = abrir_planilha(caminho, data_only=True)
-    ws = _localizar_aba(wb, lambda w: _contem(w.cell(1, 1).value, "SERVIDOR"), arquivo,
-                        "cabeçalho 'Servidor' na célula A1")
+    ws = _localizar_aba(
+        wb,
+        lambda w: any(_contem(c.value, "SERVIDOR") for c in w[1]),
+        arquivo,
+        "cabeçalho 'Servidor' na primeira linha",
+    )
     cabecalho = {normalizar_texto(c.value): c.column for c in ws[1] if c.value is not None}
 
     def achar(*trechos: str) -> int:
