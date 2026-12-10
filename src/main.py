@@ -468,7 +468,7 @@ def ler_faltas(caminho: Path, diario: Diario) -> Dict[str, Grupo]:
 # 4. Licencas.xlsx
 # --------------------------------------------------------------------------
 def ler_licencas(caminho: Path, diario: Diario) -> Dict[str, Grupo]:
-    """Retorna {nome_normalizado: Grupo(itens=[RegistroLicenca])}. A coluna TEMPO é ignorada (recalculada)."""
+    """Retorna grupos por matrícula quando disponível; caso contrário, por nome."""
     arquivo = caminho.name
     wb = abrir_planilha(caminho, data_only=True)
     ws = _localizar_aba(
@@ -487,13 +487,15 @@ def ler_licencas(caminho: Path, diario: Diario) -> Dict[str, Grupo]:
 
     c_nome, c_tipo = achar("SERVIDOR"), achar("TIPO")
     c_ini, c_fim = achar("DATA", "INICIO"), achar("DATA", "FIM")
+    c_matricula = next((col for rotulo, col in cabecalho.items() if "MAT" in rotulo), None)
 
     grupos: Dict[str, Grupo] = {}
     for linha in range(2, ws.max_row + 1):
         nome = _texto(ws.cell(linha, c_nome).value)
         tipo = _texto(ws.cell(linha, c_tipo).value)
+        matricula = normalizar_matricula(ws.cell(linha, c_matricula).value) if c_matricula else None
         bruto_ini, bruto_fim = ws.cell(linha, c_ini).value, ws.cell(linha, c_fim).value
-        if not nome and not tipo and bruto_ini is None and bruto_fim is None:
+        if not nome and not tipo and bruto_ini is None and bruto_fim is None and matricula is None:
             continue
         faltando = [r for r, v in (("servidor", nome), ("tipo", tipo), ("data início", bruto_ini),
                                    ("data fim", bruto_fim)) if v in (None, "")]
@@ -509,7 +511,8 @@ def ler_licencas(caminho: Path, diario: Diario) -> Dict[str, Grupo]:
             diario.aviso(arquivo, f"Data fim ({fim:%d/%m/%Y}) anterior ao início ({inicio:%d/%m/%Y}). Registro ignorado.",
                          linha, None, nome)
             continue
-        grupo = grupos.setdefault(normalizar_texto(nome), Grupo(nome, linha))
+        chave = f"MAT:{matricula}" if matricula is not None else normalizar_texto(nome)
+        grupo = grupos.setdefault(chave, Grupo(nome, linha, matricula=matricula))
         grupo.itens.append(RegistroLicenca(linha, nome, tipo, inicio, fim))
     wb.close()
     return grupos
@@ -666,6 +669,33 @@ def calcular_dias_categoria(servidor: Servidor, registros: List[RegistroLicenca]
     return total
 
 
+def estender_periodo_por_afastamentos(servidor: Servidor, registros: List[RegistroLicenca]) -> None:
+    """Estende o período pelos dias integrais de ACF/LSR que o alcançam.
+
+    A data inicial fica fixa. Cada afastamento que começa até o fim vigente
+    suspende o período por sua duração inclusiva; a nova data final pode alcançar
+    outros afastamentos, então a busca é repetida até estabilizar.
+    """
+    categorias = {CAT_ACOMPANHAMENTO, CAT_LSR}
+    intervalos = sorted(
+        (reg.inicio, reg.fim)
+        for reg in registros
+        if TIPOS_LICENCA.get(normalizar_tipo(reg.tipo)) in categorias and reg.fim >= servidor.inicio
+    )
+    processados: Set[Tuple[date, date]] = set()
+    suspensoes: List[Tuple[date, date]] = []
+    while True:
+        alcancados = [i for i in intervalos
+                      if i not in processados and i[0] <= servidor.fim]
+        if not alcancados:
+            break
+        total_anterior = _uniao_em_dias(suspensoes)
+        suspensoes.extend(alcancados)
+        dias = _uniao_em_dias(suspensoes) - total_anterior
+        processados.update(alcancados)
+        servidor.fim += timedelta(days=dias)
+
+
 def avaliar_mes(ano: int, mes: int, p_ini: date, p_fim: date) -> Tuple[bool, int, int]:
     """
     Faltas só existem agregadas por mês. Regra: o mês pertence ao período que contém a
@@ -708,12 +738,9 @@ def apurar(servidores: List[Servidor], faltas: Dict[int, List[Any]], licencas: D
     ultimo_dia_mes = date(hoje.year, hoje.month, calendar.monthrange(hoje.year, hoje.month)[1])
     for s in servidores:
         registros = licencas.get(s.matricula, [])
+        estender_periodo_por_afastamentos(s, registros)
         dias_lsr = calcular_dias_categoria(s, registros, CAT_LSR, diario)
-        if dias_lsr:
-            s.fim += timedelta(days=dias_lsr)
         dias_acompanhamento = calcular_dias_acompanhamento(s, registros, diario)
-        if dias_acompanhamento:
-            s.fim += timedelta(days=dias_acompanhamento)
         afast = calcular_afastamentos(s, registros, diario, nao_classificados,
                                       categorias_ignoradas={CAT_ACOMPANHAMENTO, CAT_LSR})
         observacoes = "Incompleto" if s.fim > ultimo_dia_mes else None
