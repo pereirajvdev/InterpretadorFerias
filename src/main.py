@@ -743,7 +743,12 @@ def apurar(servidores: List[Servidor], faltas: Dict[int, List[Any]], licencas: D
         dias_acompanhamento = calcular_dias_acompanhamento(s, registros, diario)
         afast = calcular_afastamentos(s, registros, diario, nao_classificados,
                                       categorias_ignoradas={CAT_ACOMPANHAMENTO, CAT_LSR})
-        observacoes = "Incompleto" if s.fim > ultimo_dia_mes else None
+        avisos_observacao = []
+        if s.fim > ultimo_dia_mes:
+            avisos_observacao.append("Incompleto")
+        if any(registro.fim > ultimo_dia_mes for registro in registros):
+            avisos_observacao.append("Servidor de licença")
+        observacoes = "; ".join(avisos_observacao) or None
         linhas.append((s.matricula, s.nome, s.periodo_texto,
                        contar_faltas(s, faltas.get(s.matricula, []), diario),
                        dias_acompanhamento, dias_lsr, afast[CAT_CARGO_DESATIVADO],
