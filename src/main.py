@@ -75,7 +75,7 @@ MESES = ["JAN", "FEV", "MAR", "ABR", "MAI", "JUN",
          "JUL", "AGO", "SET", "OUT", "NOV", "DEZ"]
 
 RE_PERIODO = re.compile(
-    r"^\s*(\d{2})[./](\d{2})[./](\d{4})\s+a\s+(\d{2})[./](\d{2})[./](\d{4})\s*$",
+    r"(\d{2})[./](\d{2})[./](\d{4})\s+a\s+(\d{2})[./](\d{2})[./](\d{4})",
     re.IGNORECASE,
 )
 # =IF(D2="","",TRUNC(D2/$C$1))  ou  =IF(D2="",1.0,TRUNC(D2/$C$1)+1.0)
@@ -267,7 +267,12 @@ def validar_entrada(folder_arg: Optional[str]) -> Tuple[Path, Dict[str, Path]]:
 # --------------------------------------------------------------------------
 def interpretar_periodo_aquisitivo(texto: Any) -> Tuple[date, date]:
     """'01.04.2001 a 31.03.2002' -> (date(2001,4,1), date(2002,3,31)). ValueError se inválido."""
-    casado = RE_PERIODO.match(_texto(texto))
+    bruto = _texto(texto)
+    casados = list(RE_PERIODO.finditer(bruto))
+    if len(casados) != 1 or re.sub(RE_PERIODO, "", bruto).strip(" ;\t\r\n()"):
+        casado = None
+    else:
+        casado = casados[0]
     if not casado:
         raise ValueError(f"formato de período inválido: {_texto(texto)!r} (esperado 'dd.mm.aaaa a dd.mm.aaaa')")
     d1, m1, a1, d2, m2, a2 = (int(x) for x in casado.groups())
@@ -278,6 +283,34 @@ def interpretar_periodo_aquisitivo(texto: Any) -> Tuple[date, date]:
     if inicio > fim:
         raise ValueError(f"data inicial posterior à final: {_texto(texto)!r}")
     return inicio, fim
+
+
+def interpretar_periodos_aquisitivos(texto: Any) -> List[Tuple[date, date]]:
+    """Lê uma ou mais faixas aquisitivas separadas por ponto e vírgula.
+
+    Também aceita a anotação ``(Incompleto)`` após uma faixa, como emitido
+    pelo Auto Férias no modo levantamento.
+    """
+    bruto = _texto(texto)
+    casados = list(RE_PERIODO.finditer(bruto))
+    if not casados:
+        raise ValueError(f"formato de período inválido: {bruto!r}")
+    restante = RE_PERIODO.sub("", bruto)
+    restante = re.sub(r"\(\s*INCOMPLETO\s*\)", "", restante, flags=re.IGNORECASE)
+    if restante.strip(" ;\t\r\n"):
+        raise ValueError(f"conteúdo inesperado entre períodos: {restante.strip()!r}")
+    periodos = []
+    for casado in casados:
+        partes = tuple(int(x) for x in casado.groups())
+        d1, m1, a1, d2, m2, a2 = partes
+        try:
+            inicio, fim = date(a1, m1, d1), date(a2, m2, d2)
+        except ValueError:
+            raise ValueError(f"data inexistente no período: {casado.group()!r}")
+        if inicio > fim:
+            raise ValueError(f"data inicial posterior à final: {casado.group()!r}")
+        periodos.append((inicio, fim))
+    return periodos
 
 
 def ler_servidores(caminho: Path, diario: Diario) -> Tuple[List[Servidor], Dict[str, Dict[str, Any]]]:
@@ -310,7 +343,7 @@ def ler_servidores(caminho: Path, diario: Diario) -> Tuple[List[Servidor], Dict[
             diario.erro(caminho.name, "Nome ausente. Linha ignorada.", linha, matricula)
             continue
         try:
-            inicio, fim = interpretar_periodo_aquisitivo(bruto_periodo)
+            periodos = interpretar_periodos_aquisitivos(bruto_periodo)
         except ValueError as exc:
             diario.erro(caminho.name, f"Período aquisitivo inválido ({exc}). Linha ignorada.", linha, matricula, nome)
             continue
@@ -319,7 +352,8 @@ def ler_servidores(caminho: Path, diario: Diario) -> Tuple[List[Servidor], Dict[
         if nomes_por_matricula.setdefault(matricula, nome) != nome:
             diario.aviso(caminho.name, f"Matrícula com nomes diferentes ({nomes_por_matricula[matricula]!r} e {nome!r}).",
                          linha, matricula, nome)
-        servidores.append(Servidor(linha, matricula, nome, inicio, fim))
+        for inicio, fim in periodos:
+            servidores.append(Servidor(linha, matricula, nome, inicio, fim))
         entrada = indice.setdefault(normalizar_texto(nome), {"nome": nome, "matriculas": set()})
         entrada["matriculas"].add(matricula)
 
@@ -736,9 +770,24 @@ def apurar(servidores: List[Servidor], faltas: Dict[int, List[Any]], licencas: D
     linhas = []
     hoje = date.today()
     ultimo_dia_mes = date(hoje.year, hoje.month, calendar.monthrange(hoje.year, hoje.month)[1])
+
+    # Uma suspensão que estende um período também desloca os períodos seguintes
+    # do mesmo servidor, mantendo a duração original de cada um.
+    por_matricula: Dict[int, List[Servidor]] = {}
+    for servidor in servidores:
+        por_matricula.setdefault(servidor.matricula, []).append(servidor)
+    for matricula, periodos in por_matricula.items():
+        deslocamento = 0
+        for periodo in sorted(periodos, key=lambda s: (s.inicio, s.fim, s.linha)):
+            duracao = periodo.fim - periodo.inicio
+            periodo.inicio += timedelta(days=deslocamento)
+            periodo.fim = periodo.inicio + duracao
+            fim_original_deslocado = periodo.fim
+            estender_periodo_por_afastamentos(periodo, licencas.get(matricula, []))
+            deslocamento += (periodo.fim - fim_original_deslocado).days
+
     for s in servidores:
         registros = licencas.get(s.matricula, [])
-        estender_periodo_por_afastamentos(s, registros)
         dias_lsr = calcular_dias_categoria(s, registros, CAT_LSR, diario)
         dias_acompanhamento = calcular_dias_acompanhamento(s, registros, diario)
         afast = calcular_afastamentos(s, registros, diario, nao_classificados,
